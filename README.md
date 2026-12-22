@@ -35,8 +35,8 @@
 KrishiTech is a Flask-based web application that combines multiple large language models (LLMs) with a rich agricultural knowledge base to serve Indian farmers. It provides cultivation guides, disease detection, soil advice, regional recommendations, and community features — all in multiple Indian languages with voice readback support.
 
 The backend routes AI requests through a smart proxy chain:
-- **Groq** (Llama models) as the primary recommended engine — fast, free, no daily limits
-- **Gemini** (Google) as an alternative — deeper research quality, subject to free-tier quotas
+- **Groq** (GPT-OSS & Qwen models) as the primary recommended engine — ultra-fast LPU inference on the free tier
+- **Gemini** (Google Gemini 3.x models) as an alternative — high quality reasoning and translation, subject to free-tier quotas
 - **Browser Web Speech API** as the offline fallback for text-to-speech
 
 ---
@@ -71,8 +71,8 @@ The backend routes AI requests through a smart proxy chain:
 - Government schemes: PM-KISAN, PMFBY, Soil Health Card
 
 ### 🔊 Text-to-Speech (3-Layer System)
-- **Layer 1**: Gemini 3.1 Flash TTS (`gemini-3.1-flash-tts-preview`) — highest quality neural voice
-- **Layer 2**: Gemini 2.5 Flash TTS (`gemini-2.5-flash-preview-tts`) — fallback neural voice
+- **Layer 1**: Gemini 3.8 Flash TTS (`gemini-3.8-flash-tts`) — studio-quality neural voice
+- **Layer 2**: Gemini 3.8 Flash-Lite TTS (`gemini-3.8-flash-lite-tts`) — low-latency fallback neural voice
 - **Layer 3**: Browser Web Speech API — always-available offline fallback
 - Automatic failover between layers; first 300 characters spoken in Gemini voice, remainder via Web Speech API
 
@@ -228,41 +228,50 @@ PORT=5000
 
 ## AI Models
 
-### Groq Models (Recommended — No Daily Limit)
+### Groq Models (Recommended — Fast Free-Tier Inference)
 
 | Model | Selector Value | Best For |
 |-------|---------------|----------|
-| Llama 3.3 70B | `llama-3.3-70b-versatile` | Default, best balance of speed and quality |
-| Llama 3.1 8B | `llama-3.1-8b-instant` | Fastest responses |
-| Llama 4 Scout 17B | `meta-llama/llama-4-scout-17b-16e-instruct` | Multimodal, latest |
-| Compound Beta | `compound-beta` | Web-augmented search |
+| GPT-OSS 120B | `openai/gpt-oss-120b` | Default, best balance of speed and quality |
+| GPT-OSS 20B | `openai/gpt-oss-20b` | Fastest responses |
+| Qwen 3.8 27B | `qwen/qwen3.8-27b` | Strong multilingual support & translation |
+
+> **Free-tier limits (Groq):** As of December 2026, Groq's free tier provides **10 RPM / 100 RPD / 8K TPM / 200K TPD** per organization on `openai/gpt-oss-120b`, `openai/gpt-oss-20b`, and `qwen/qwen3.8-27b`. Check your exact limits in the [Groq Console](https://console.groq.com/settings/limits).
 
 ### Gemini Models (Subject to Free-Tier Quotas)
 
 | Model | Selector Value | Notes |
 |-------|---------------|-------|
-| Gemini 2.5 Flash | `gemini-2.5-flash` | Best quality; 10 RPM / 500 RPD free tier |
-| Gemini 2.0 Flash | `gemini-2.0-flash` | Fast, reliable fallback |
-| Gemini 2.0 Flash Lite | `gemini-2.0-flash-lite` | Lightest Gemini model |
+| Gemini 3.8 Flash | `gemini-3.8-flash` | Best quality; uses `thinking_level="low"` |
+| Gemini 3.5 Flash-Lite | `gemini-3.5-flash-lite` | Fast, cost-efficient fallback; `thinking_level="minimal"` |
+| Gemini 3.1 Flash-Lite | `gemini-3.1-flash-lite` | Lightweight backup model; `thinking_level="minimal"` |
 
-> **Quota note:** The free tier for `gemini-2.5-flash` allows **500 requests/day** and **10 requests/minute (RPM)**. Hitting RPM triggers a 429 error — wait 60 seconds. Hitting the daily limit — wait until midnight UTC, or switch to a Groq model.
+> **Quota note:** Google AI Studio dynamically manages free-tier RPM/TPM/RPD quotas per project — view current limits in [AI Studio Rate Limits](https://aistudio.google.com/rate-limit). If you hit a rate limit or daily quota, wait for reset or switch to another active model.
 
 ### Model Fallback Logic (Gemini)
 1. Try the requested Gemini model up to **3 times** with exponential backoff (2s, 4s, 8s) on 503 overload errors
-2. On true quota exhaustion (429), return a clear error with instructions
-3. Fall back to `gemini-2.0-flash` → `gemini-2.0-flash-lite` on persistent 503s
+2. On true quota exhaustion (429) for `gemini-3.8-flash`, return a clear error with reset/switch guidance
+3. Fall back across `gemini-3.5-flash-lite` → `gemini-3.1-flash-lite` → `gemini-3.8-flash` on persistent 503s (or 429s on non-primary models)
 4. Show a `fallback_notice` in the UI when a different model was used
 
-### Deprecated Model Remapping (Groq)
-Old model names are automatically remapped to current equivalents:
+### Deprecated / Decommissioned Model Remapping
 
-| Old Name | Remapped To |
-|----------|-------------|
-| `mixtral-8x7b-32768` | `llama-3.3-70b-versatile` |
-| `llama2-70b-4096` | `llama-3.3-70b-versatile` |
-| `llama3-8b-8192` | `llama-3.1-8b-instant` |
-| `gemma2-9b-it` | `llama-3.1-8b-instant` |
-| `gemma-7b-it` | `llama-3.1-8b-instant` |
+Old model IDs from cached clients or older integrations are automatically remapped to active equivalents:
+
+| Old Name | Provider | Remapped To |
+|----------|----------|-------------|
+| `llama-3.3-70b-versatile` | Groq | `openai/gpt-oss-120b` |
+| `llama-3.1-8b-instant` | Groq | `openai/gpt-oss-20b` |
+| `meta-llama/llama-4-scout-17b-16e-instruct` | Groq | `openai/gpt-oss-120b` |
+| `meta-llama/llama-4-maverick-17b-128e-instruct` | Groq | `openai/gpt-oss-120b` |
+| `compound-beta` / `groq/compound` | Groq | `openai/gpt-oss-120b` |
+| `groq/compound-mini` | Groq | `openai/gpt-oss-20b` |
+| `qwen/qwen3.6-27b` / `qwen/qwen3-32b` | Groq | `qwen/qwen3.8-27b` |
+| `mixtral-8x7b-32768` / `llama2-70b-4096` / `llama3-70b-8192` | Groq | `openai/gpt-oss-120b` |
+| `llama3-8b-8192` / `gemma2-9b-it` / `gemma-7b-it` | Groq | `openai/gpt-oss-20b` |
+| `gemini-2.5-pro` | Gemini | `gemini-3.8-flash` |
+| `gemini-2.5-flash` / `gemini-2.0-flash` | Gemini | `gemini-3.5-flash-lite` |
+| `gemini-2.0-flash-lite` | Gemini | `gemini-3.1-flash-lite` |
 
 ---
 
@@ -275,14 +284,14 @@ User clicks "Read Aloud"
         │
         ▼
 ┌─────────────────────────────┐
-│  Layer 1: Gemini 3.1 Flash  │  gemini-3.1-flash-tts-preview
-│  (highest quality neural)   │  Voice: Kore (default)
+│  Layer 1: Gemini 3.8 Flash  │  gemini-3.8-flash-tts
+│  (studio-quality neural)    │  Voice: Kore (default)
 └────────────┬────────────────┘
-             │ fails (timeout / quota / preview access)
+             │ fails (timeout / quota / error)
              ▼
 ┌─────────────────────────────┐
-│  Layer 2: Gemini 2.5 Flash  │  gemini-2.5-flash-preview-tts
-│  (fallback neural voice)    │  Voice: Kore (default)
+│  Layer 2: Gemini 3.8 Lite   │  gemini-3.8-flash-lite-tts
+│  (low-latency fallback)     │  Voice: Kore (default)
 └────────────┬────────────────┘
              │ fails
              ▼
@@ -298,7 +307,7 @@ User clicks "Read Aloud"
 - Backend SDK timeout is set to **15 seconds** (Gemini API enforces a minimum of 10s)
 - Frontend fetch timeout is **16 seconds** — just above the SDK timeout so the backend always resolves first
 - The Stop button uses `AbortController` to cancel an in-flight TTS request instantly
-- PCM audio returned by Gemini (raw `audio/L16`, 24kHz mono) is converted to WAV on the backend before sending to the browser
+- Unary Gemini 3.8 TTS responses return ready-to-play WAV (`audio/wav`); the backend also falls back to wrapping raw PCM (`audio/L16`, 24kHz mono) if returned
 
 ### TTS Voice Map by Language
 
@@ -344,7 +353,7 @@ User clicks "Read Aloud"
 | Method | Route | Description |
 |--------|-------|-------------|
 | `POST` | `/ai_proxy` | Gemini AI query with retry + fallback chain |
-| `POST` | `/groq_proxy` | Groq AI query (Llama models) |
+| `POST` | `/groq_proxy` | Groq AI query (GPT-OSS & Qwen models) |
 | `POST` | `/translate_proxy` | Translate AI response to selected language |
 | `POST` | `/tts_proxy` | Gemini TTS — returns base64 WAV audio |
 
@@ -375,8 +384,8 @@ The `/translate_proxy` route and the TTS voice selector support all 12 languages
 | Issue | Detail |
 |-------|--------|
 | **In-memory data** | Users, community posts, and session data are stored in memory and reset when the server restarts. For production, replace with SQLite/PostgreSQL. |
-| **TTS preview access** | Gemini TTS models (`-preview`) may require API key enrollment. If both TTS layers fail, Layer 3 (Web Speech API) activates automatically. |
-| **Gemini free-tier quotas** | `gemini-2.5-flash` allows 10 RPM and 500 RPD on the free tier. Rapid repeated requests can hit RPM limits. |
+| **Gemini TTS availability** | Gemini 3.8 TTS requires the `v1beta` endpoint and a valid API key. If both TTS layers fail or hit quota, Layer 3 (Web Speech API) activates automatically. |
+| **Free-tier quotas** | Both Gemini (per-project dynamic limits in AI Studio) and Groq (10 RPM / 100 RPD / 8K TPM / 200K TPD per org) enforce free-tier quotas. |
 | **Voice search browser support** | Web Speech Recognition only works reliably in Chrome and Edge. |
 | **No HTTPS in development** | Use `localhost` (not `127.0.0.1`) to enable secure-context APIs (TTS, microphone) without a certificate. |
 | **Single-file frontend** | All UI logic is in `main.js` and `style.css`. For larger teams, consider splitting into modules. |

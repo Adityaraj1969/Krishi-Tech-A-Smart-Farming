@@ -1,7 +1,7 @@
 // =====================================================================
 // KrishiTech main.js — Enhanced Edition
 // Features: Voice input, Multilingual (translate), Multi-model AI
-//           (Gemini 2.0 Flash / 2.5 Flash, Groq Llama/Mixtral/Gemma),
+//           (Gemini 3.8 Flash / 3.5 & 3.1 Flash-Lite, Groq GPT-OSS / Qwen),
 //           Community/Forum, Auth (Login/Signup), Speak-modal TTS
 // =====================================================================
 
@@ -318,16 +318,16 @@ function openModal(title, prompt) {
 }
 
 // ===== CORE AI CALL — routes to Gemini or Groq based on selector =====
-// Gemini fallback chain: all verified working with new google-genai SDK
+// Gemini fallback chain: active Gemini 3.x models on Google AI Studio free tier
 const GEMINI_FALLBACK_CHAIN = [
-  "gemini-2.0-flash",
-  "gemini-2.0-flash-lite",   // lighter quota, good fallback
-  "gemini-2.5-flash",        // last resort (low daily free quota)
+  "gemini-3.5-flash-lite",
+  "gemini-3.1-flash-lite",
+  "gemini-3.8-flash",
 ];
 const GROQ_SYSTEM = "You are KrishiTech, an expert agricultural assistant specialising in Indian farming. You have deep knowledge of all Indian crops, soil science, agro-climatic zones of India, modern farming techniques (Hydroponics, Aeroponics, Aquaponics), organic and Ayurvedic farming practices (Panchagavya, Jeevamrutha, Beejamrutha), plant diseases and traditional herbal remedies. Always prioritise natural and organic solutions. Use Markdown formatting with tables where appropriate. Be comprehensive yet practical for Indian farmers.";
 
 async function callAI(messages, bodyEl) {
-  const selectorVal = (document.getElementById("modelSelector")?.value) || "groq|llama-3.3-70b-versatile";
+  const selectorVal = (document.getElementById("modelSelector")?.value) || "groq|openai/gpt-oss-120b";
   const [provider, modelId] = selectorVal.split("|");
   const useProxy = window.location.protocol !== "file:";
 
@@ -335,7 +335,7 @@ async function callAI(messages, bodyEl) {
     let text = "";
 
     if (provider === "groq") {
-      // ── Groq (Llama / Gemma) ──────────────────────────────────────────
+      // ── Groq (GPT-OSS / Qwen) ─────────────────────────────────────────
       if (useProxy) {
         const resp = await fetch("/groq_proxy", {
           method: "POST",
@@ -358,8 +358,10 @@ async function callAI(messages, bodyEl) {
               { role: "system", content: GROQ_SYSTEM },
               ...messages.map(m => ({ role: m.role === "assistant" ? "assistant" : "user", content: m.content })),
             ],
-            max_tokens: 4096,
+            max_completion_tokens: 4096,
             temperature: 0.7,
+            reasoning_effort: "low",
+            reasoning_format: "hidden",
           }),
         });
         if (!resp.ok) {
@@ -371,12 +373,12 @@ async function callAI(messages, bodyEl) {
       }
 
     } else {
-      // ── Gemini — backend handles retries & fallback for 2.5-flash ──────
+      // ── Gemini — backend handles retries & fallback for 3.8-flash ──────
       if (useProxy) {
-        // Show a status hint for 2.5-flash deep research mode
+        // Show a status hint for 3.8-flash deep research mode
         const loadingP = bodyEl.querySelector(".modal-loading p");
-        if (loadingP && modelId.includes("2.5")) {
-          loadingP.textContent = "⚡ Using Gemini 2.5 Flash (deep research mode)…";
+        if (loadingP && modelId.includes("3.8")) {
+          loadingP.textContent = "✨ Using Gemini 3.8 Flash (deep research mode)…";
         }
 
         const resp = await fetch("/ai_proxy", {
@@ -389,7 +391,7 @@ async function callAI(messages, bodyEl) {
         if (data.error) throw new Error(data.error);
         text = data.text;
 
-        // If backend silently fell back to 2.0-flash, attach a soft notice
+        // If backend silently fell back to another Gemini model, attach a soft notice
         if (data.fallback_notice) {
           bodyEl._fallbackNotice = data.fallback_notice;
         }
@@ -412,6 +414,12 @@ async function callAI(messages, bodyEl) {
                   role: m.role === "assistant" ? "model" : "user",
                   parts: [{ text: m.content }],
                 })),
+                generationConfig: {
+                  maxOutputTokens: 8192,
+                  thinkingConfig: {
+                    thinkingLevel: tryModel.includes("flash-lite") ? "minimal" : "low",
+                  },
+                },
               }),
             }
           );
@@ -434,7 +442,7 @@ async function callAI(messages, bodyEl) {
       currentModalContent = text;
       conversationHistory.push({ role: "assistant", content: text });
 
-      // Show a soft yellow notice if backend fell back from 2.5-flash to 2.0-flash
+      // Show a soft yellow notice if backend fell back to another Gemini model
       const notice = bodyEl._fallbackNotice || "";
       const noticeBanner = notice
         ? `<div style="margin-bottom:12px;padding:10px 14px;background:#fffbeb;border-left:4px solid #f6ad55;border-radius:6px;font-size:0.85rem;color:#744210">
@@ -461,10 +469,10 @@ async function callAI(messages, bodyEl) {
     let tip   = "";
     if (isOverload) {
       badge = "🔴 Gemini Overloaded (503)";
-      tip   = "<strong>💡 Fix:</strong> Gemini servers are temporarily overloaded. <b>Switch to a Groq model</b> (Llama 3.3 70B) using the dropdown — it's always available and free.<br><br>";
+      tip   = "<strong>💡 Fix:</strong> Gemini servers are temporarily overloaded. <b>Switch to a Groq model</b> (GPT-OSS 120B) using the dropdown — fast and free.<br><br>";
     } else if (isQuota) {
       badge = "⚠️ Quota Exceeded";
-      tip   = "<strong>💡 Fix:</strong> Switch to a <b>Groq model</b> (Llama 3.3 70B) using the dropdown — free with no daily limits.<br><br>";
+      tip   = "<strong>💡 Fix:</strong> Switch to a <b>Groq model</b> (GPT-OSS 120B) or <b>Gemini 3.5 Flash-Lite</b> using the dropdown.<br><br>";
     }
 
     bodyEl.innerHTML = `
@@ -551,12 +559,15 @@ async function translateAndDisplay(text, lang, bodyEl) {
       const apiKey = window.KRISHI_API_KEY || "";
       if (!apiKey) throw new Error("No API key for translation.");
       const resp = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${apiKey}`,
+        `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=${apiKey}`,
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             contents: [{ role: "user", parts: [{ text: `Translate the following agricultural text into ${langName}. Preserve all Markdown, tables, emojis. Output only the translation:\n\n${text}` }] }],
+            generationConfig: {
+              thinkingConfig: { thinkingLevel: "minimal" },
+            },
           }),
         }
       );
@@ -584,8 +595,8 @@ function translateModalContent() {
 }
 
 // ===== TEXT-TO-SPEECH ENGINE (3-Layer) =====
-// Layer 1: Gemini 3.1 Flash TTS  (via /tts_proxy — highest quality)
-// Layer 2: Gemini 2.5 Flash TTS  (via /tts_proxy fallback)
+// Layer 1: Gemini 3.8 Flash TTS      (via /tts_proxy — studio quality)
+// Layer 2: Gemini 3.8 Flash-Lite TTS (via /tts_proxy — low-latency fallback)
 // Layer 3: Browser Web Speech API (fully offline, always available)
 //
 // The backend tries Layer 1 → Layer 2 and returns base64 WAV.
@@ -734,7 +745,7 @@ function _ttsSpeak() {
             1. Click the <b>🔒 lock icon</b> in the address bar → Set <b>Sound → Allow</b><br>
             2. Or try <b>Chrome/Edge</b> if you are on a different browser<br>
             3. Refresh the page (F5) and try Read Aloud again.<br>
-            <small style="color:#9a6c00">Note: Gemini TTS requires a valid API key with TTS preview access.</small>`;
+            <small style="color:#9a6c00">Note: Gemini TTS requires a valid GEMINI_API_KEY with v1beta API access.</small>`;
           body.prepend(banner);
         }
       }
@@ -826,7 +837,11 @@ async function speakModalContent() {
           _speakWithWebSpeech(plain, langBCP);
         };
 
-        const modelLabel = data.model_used?.includes("3.1") ? "Gemini 3.1 Flash TTS" : "Gemini 2.5 Flash TTS";
+        const modelLabel = data.model_used?.includes("lite")
+          ? "Gemini 3.8 Flash-Lite TTS"
+          : data.model_used?.includes("3.8")
+            ? "Gemini 3.8 Flash TTS"
+            : (data.model_used || "Gemini TTS");
         console.log("[TTS]", modelLabel, "ready — playing first", GEMINI_CHARS, "chars");
         if (speakBtn) speakBtn.textContent = "🔊 Read Aloud";
 

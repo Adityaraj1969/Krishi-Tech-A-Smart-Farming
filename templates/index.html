@@ -425,16 +425,15 @@
       <!-- Model selector + language -->
       <div class="modal-controls">
         <select id="modelSelector" class="modal-model-select" title="Choose AI Model">
-          <optgroup label="🦙 Groq — Free, Fast, No Daily Limit">
-            <option value="groq|llama-3.3-70b-versatile" selected>Llama 3.3 70B 🦙 (Recommended)</option>
-            <option value="groq|llama-3.1-8b-instant">Llama 3.1 8B ⚡ (Fastest)</option>
-            <option value="groq|meta-llama/llama-4-scout-17b-16e-instruct">Llama 4 Scout 17B 🔭</option>
-            <option value="groq|compound-beta">Compound Beta 🔬</option>
+          <optgroup label="⚡ Groq — Free Tier, Ultra-Fast LPU">
+            <option value="groq|openai/gpt-oss-120b" selected>GPT-OSS 120B ⚡ (Recommended)</option>
+            <option value="groq|openai/gpt-oss-20b">GPT-OSS 20B 🚀 (Fastest)</option>
+            <option value="groq|qwen/qwen3.8-27b">Qwen 3.8 27B 🌐 (Multilingual)</option>
           </optgroup>
-          <optgroup label="⚡ Gemini (Google — has daily quota limits)">
-            <option value="gemini|gemini-2.0-flash">Gemini 2.0 Flash ⚡</option>
-            <option value="gemini|gemini-2.0-flash-lite">Gemini 2.0 Flash Lite 🪶</option>
-            <option value="gemini|gemini-2.5-flash">Gemini 2.5 Flash 🧠</option>
+          <optgroup label="✨ Gemini (Google — free-tier quotas apply)">
+            <option value="gemini|gemini-3.8-flash">Gemini 3.8 Flash 🧠 (Best Quality)</option>
+            <option value="gemini|gemini-3.5-flash-lite">Gemini 3.5 Flash-Lite ⚡ (Fast)</option>
+            <option value="gemini|gemini-3.1-flash-lite">Gemini 3.1 Flash-Lite 🪶 (Lightweight)</option>
           </optgroup>
         </select>
         <select id="langSelector" class="modal-lang-select" title="Response language" onchange="onLangChange()">

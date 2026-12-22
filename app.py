@@ -1,6 +1,6 @@
 """
 KrishiTech — India's Smart Agriculture Portal
-Flask Backend — Fixed: google-genai SDK, requests for Groq, correct model names
+Flask Backend — google-genai SDK, requests for Groq, active Gemini & Groq models
 """
 
 import os
@@ -25,23 +25,59 @@ app.secret_key = os.environ.get("SECRET_KEY", "KrishiTech-dev-secret")
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
 GROQ_API_KEY   = os.environ.get("GROQ_API_KEY", "")
 
-# Initialise Gemini client once
-gemini_client = genai.Client(api_key=GEMINI_API_KEY) if GEMINI_API_KEY else None
+# Initialise Gemini client once (v1beta required for latest Gemini 3.x & TTS features)
+gemini_client = (
+    genai.Client(
+        api_key=GEMINI_API_KEY,
+        http_options=types.HttpOptions(api_version="v1beta"),
+    )
+    if GEMINI_API_KEY
+    else None
+)
 
-# ── Gemini model fallback chain (verified working on new SDK) ─────────────────
+# ── Gemini active models & fallback chain (Dec 2026, AI Studio free tier) ─────
+GEMINI_PRIMARY_MODEL = "gemini-3.8-flash"
 GEMINI_FALLBACKS = [
-    "gemini-2.0-flash",
-    "gemini-2.0-flash-lite",
-    "gemini-2.5-flash",
+    "gemini-3.5-flash-lite",
+    "gemini-3.1-flash-lite",
+    "gemini-3.8-flash",
 ]
 
-# ── Groq deprecated model remap ───────────────────────────────────────────────
+# Remap deprecated / decommissioned Gemini model IDs to active equivalents
+GEMINI_MODEL_REMAP = {
+    "gemini-2.0-flash":      "gemini-3.5-flash-lite",
+    "gemini-2.0-flash-lite": "gemini-3.1-flash-lite",
+    "gemini-2.5-flash":      "gemini-3.5-flash-lite",
+    "gemini-2.5-pro":        "gemini-3.8-flash",
+}
+
+# ── Groq active default & deprecated / decommissioned model remap ─────────────
+GROQ_DEFAULT_MODEL = "openai/gpt-oss-120b"
+GROQ_TRANSLATE_MODELS = [
+    "qwen/qwen3.8-27b",
+    "openai/gpt-oss-120b",
+]
+
 GROQ_MODEL_REMAP = {
-    "mixtral-8x7b-32768": "llama-3.3-70b-versatile",
-    "llama2-70b-4096":    "llama-3.3-70b-versatile",
-    "llama3-8b-8192":     "llama-3.1-8b-instant",
-    "gemma2-9b-it":       "llama-3.1-8b-instant",   # gemma2 decommissioned → fast llama
-    "gemma-7b-it":        "llama-3.1-8b-instant",
+    # Decommissioned Aug 2026 (free / developer tiers)
+    "llama-3.3-70b-versatile":                       "openai/gpt-oss-120b",
+    "llama-3.1-8b-instant":                          "openai/gpt-oss-20b",
+    # Decommissioned Jul 2026
+    "meta-llama/llama-4-scout-17b-16e-instruct":     "openai/gpt-oss-120b",
+    "meta-llama/llama-4-maverick-17b-128e-instruct": "openai/gpt-oss-120b",
+    "qwen/qwen3-32b":                                "qwen/qwen3.8-27b",
+    # Decommissioned Sep 2026
+    "qwen/qwen3.6-27b":                              "qwen/qwen3.8-27b",
+    "compound-beta":                                 "openai/gpt-oss-120b",
+    "groq/compound":                                 "openai/gpt-oss-120b",
+    "groq/compound-mini":                            "openai/gpt-oss-20b",
+    # Older legacy models
+    "mixtral-8x7b-32768":                            "openai/gpt-oss-120b",
+    "llama2-70b-4096":                               "openai/gpt-oss-120b",
+    "llama3-70b-8192":                               "openai/gpt-oss-120b",
+    "llama3-8b-8192":                                "openai/gpt-oss-20b",
+    "gemma2-9b-it":                                  "openai/gpt-oss-20b",
+    "gemma-7b-it":                                   "openai/gpt-oss-20b",
 }
 
 # ── In-memory stores ──────────────────────────────────────────────────────────
@@ -97,17 +133,37 @@ def _is_overload_error(err_str):
         "unavailable" in s
     ) and "quota" not in s and "resource_exhausted" not in s and "429" not in s
 
+def _gemini_config(model_id, system_instruction=KRISHI_SYSTEM, max_output_tokens=8192):
+    """Build GenerateContentConfig compatible with active Gemini 3.x models.
+
+    Gemini 3.x deprecates temperature/top_p/top_k and replaces thinking_budget
+    with thinking_level ('minimal'/'low'/'medium'/'high'). gemini-3.8-flash
+    rejects 'minimal', so we use 'low' for it and 'minimal' for Flash-Lite.
+    """
+    cfg = dict(
+        system_instruction=system_instruction,
+        max_output_tokens=max_output_tokens,
+    )
+    if "flash-lite" in model_id:
+        cfg["thinking_config"] = types.ThinkingConfig(thinking_level="minimal")
+    elif model_id.startswith("gemini-3"):
+        cfg["thinking_config"] = types.ThinkingConfig(thinking_level="low")
+    return types.GenerateContentConfig(**cfg)
+
 def _gemini_generate(model_id, prompt):
     response = gemini_client.models.generate_content(
         model=model_id,
         contents=prompt,
-        config=types.GenerateContentConfig(
-            system_instruction=KRISHI_SYSTEM,
-            max_output_tokens=8192,
-            temperature=0.7,
-        ),
+        config=_gemini_config(model_id),
     )
     return response.text
+
+def _groq_reasoning_params(model_id, for_translation=False):
+    """Return Groq reasoning parameters to keep responses fast and clean."""
+    # Qwen 3.8 supports 'none' to skip thinking tokens (ideal for translation)
+    if for_translation and "qwen" in model_id.lower():
+        return {"reasoning_effort": "none", "reasoning_format": "hidden"}
+    return {"reasoning_effort": "low", "reasoning_format": "hidden"}
 
 # ── Routes ─────────────────────────────────────────────────────────────────────
 @app.route("/")
@@ -262,33 +318,23 @@ def ai_proxy():
 
     body         = request.get_json(force=True)
     messages     = body.get("messages", [])
-    req_model    = body.get("model", "gemini-2.5-flash")
+    raw_model    = body.get("model", GEMINI_PRIMARY_MODEL)
+    req_model    = GEMINI_MODEL_REMAP.get(raw_model, raw_model)
     user_message = messages[-1]["content"] if messages else ""
 
-    # gemini-2.5-flash is preferred for deep research — we retry it aggressively
-    # before ever falling back, because 503s are transient (usually < 10 seconds).
-    explicit_25 = "2.5" in req_model
-
-    # 2.5-flash: disable thinking budget → faster, less quota burn, still best quality
-    def make_config(model_id):
-        cfg = dict(
-            system_instruction=KRISHI_SYSTEM,
-            max_output_tokens=8192,
-            temperature=0.7,
-        )
-        if "2.5" in model_id:
-            cfg["thinking_config"] = types.ThinkingConfig(thinking_budget=0)
-        return types.GenerateContentConfig(**cfg)
+    # gemini-3.8-flash is preferred for deep research — retry it on transient
+    # 503 overload errors before falling back to Flash-Lite models.
+    explicit_primary = (req_model == GEMINI_PRIMARY_MODEL)
 
     def _generate(model_id):
         response = gemini_client.models.generate_content(
             model=model_id,
             contents=user_message,
-            config=make_config(model_id),
+            config=_gemini_config(model_id),
         )
         return response.text
 
-    # ── Step 1: Retry the preferred model (2.5-flash) up to 3 times on overload ──
+    # ── Step 1: Retry the requested model up to 3 times on 503 overload ──────────
     # 503 overloads are almost always transient — a short wait usually resolves them.
     MAX_RETRIES   = 3
     RETRY_DELAYS  = [2, 4, 8]   # seconds between retries (exponential backoff)
@@ -319,24 +365,23 @@ def ai_proxy():
             if attempt < MAX_RETRIES - 1:
                 time.sleep(RETRY_DELAYS[attempt])
 
-    # ── Step 2: If it was a true quota exhaustion on 2.5-flash, stop here ────────
-    if explicit_25 and last_is_quota:
+    # ── Step 2: If it was a true quota exhaustion on primary model, stop here ────
+    if explicit_primary and last_is_quota:
         # Distinguish RPM (per-minute) from daily quota — both return 429
-        # Free tier limits: 10 RPM + 500 RPD (requests/day) for gemini-2.5-flash
         is_rpm = "per_minute" in last_err.lower() or "rpm" in last_err.lower() or (
             "minute" in last_err.lower() and "quota" in last_err.lower()
         )
         if is_rpm:
             err_msg = (
-                "gemini-2.5-flash rate limit hit (10 requests/minute on free tier). "
-                "Wait 60 seconds and try again, or switch to Llama 3.3 70B (Groq) — "
-                "free with much higher rate limits."
+                f"{req_model} rate limit hit on the free tier. "
+                "Wait 60 seconds and try again, or switch to Gemini 3.5 Flash-Lite "
+                "or GPT-OSS 120B (Groq)."
             )
         else:
             err_msg = (
-                "gemini-2.5-flash daily quota exceeded (500 requests/day on free tier). "
-                "Wait until midnight (UTC) for quota reset, or switch to "
-                "Llama 3.3 70B (Groq) — free with no daily limits."
+                f"{req_model} free-tier quota exceeded. "
+                "Wait for quota reset (check Google AI Studio rate limits), "
+                "or switch to Gemini 3.5 Flash-Lite or GPT-OSS 120B (Groq)."
             )
         return jsonify({
             "error": err_msg,
@@ -344,9 +389,8 @@ def ai_proxy():
             "is_rpm_limit": is_rpm,
         }), 429
 
-    # ── Step 3: All retries failed on overload — try 2.0-flash as last resort ────
-    fallback_chain = ["gemini-2.0-flash", "gemini-2.0-flash-lite"]
-    for fallback in fallback_chain:
+    # ── Step 3: Retries failed (or non-primary 429) — try fallback chain ─────────
+    for fallback in GEMINI_FALLBACKS:
         if fallback == req_model:
             continue
         try:
@@ -357,8 +401,8 @@ def ai_proxy():
                 "text": text,
                 "model_used": fallback,
                 "fallback_notice": (
-                    f"gemini-2.5-flash was overloaded — response generated by {fallback}. "
-                    f"It will auto-retry 2.5-flash on your next message."
+                    f"{req_model} was unavailable — response generated by {fallback}. "
+                    f"It will auto-retry {req_model} on your next message."
                 ),
             })
         except Exception as ef:
@@ -369,14 +413,14 @@ def ai_proxy():
     is_503 = _is_overload_error(last_err)
     if is_503:
         msg = (
-            "gemini-2.5-flash is overloaded (503) and fallback models also failed. "
+            f"{req_model} is overloaded (503) and fallback models also failed. "
             "This is a temporary Google server issue. "
-            "Switch to Llama 3.3 70B (Groq) using the dropdown — always free and available."
+            "Switch to GPT-OSS 120B (Groq) using the dropdown."
         )
     else:
         msg = (
             "All Gemini models quota exceeded. "
-            "Switch to Llama 3.3 70B (Groq) using the dropdown — free with no daily limits."
+            "Switch to GPT-OSS 120B (Groq) using the dropdown."
         )
     return jsonify({"error": msg, "quota_exceeded": True}), 429
 
@@ -387,7 +431,7 @@ def groq_proxy():
         return jsonify({"error": "GROQ_API_KEY not set. Get a free key at https://console.groq.com"}), 500
     body     = request.get_json(force=True)
     messages = body.get("messages", [])
-    raw_model = body.get("model", "llama-3.3-70b-versatile")
+    raw_model = body.get("model", GROQ_DEFAULT_MODEL)
     model_id  = GROQ_MODEL_REMAP.get(raw_model, raw_model)
     groq_msgs = [{"role": "system", "content": KRISHI_SYSTEM}] + [
         {"role": "assistant" if m["role"]=="assistant" else "user", "content": m["content"]}
@@ -398,11 +442,18 @@ def groq_proxy():
         "Authorization": f"Bearer {GROQ_API_KEY}",
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
     }
+    payload = {
+        "model": model_id,
+        "messages": groq_msgs,
+        "max_completion_tokens": 4096,
+        "temperature": 0.7,
+        **_groq_reasoning_params(model_id),
+    }
     try:
         resp = http_requests.post(
             "https://api.groq.com/openai/v1/chat/completions",
             headers=headers,
-            json={"model": model_id, "messages": groq_msgs, "max_tokens": 4096, "temperature": 0.7},
+            json=payload,
             timeout=90,
         )
         if not resp.ok:
@@ -412,9 +463,11 @@ def groq_proxy():
                 err_msg = resp.text[:300]
             print(f"  Groq HTTP {resp.status_code}: {err_msg}")
             return jsonify({"error": f"Groq Error {resp.status_code}: {err_msg}"}), 500
-        text = resp.json()["choices"][0]["message"]["content"]
+        text = (resp.json()["choices"][0]["message"].get("content") or "").strip()
+        if not text:
+            return jsonify({"error": f"Groq ({model_id}) returned an empty response. Please try again."}), 500
         print(f"  Groq OK ({model_id})")
-        return jsonify({"text": text})
+        return jsonify({"text": text, "model_used": model_id})
     except http_requests.exceptions.Timeout:
         return jsonify({"error": "Groq timed out. Please try again."}), 500
     except Exception as e:
@@ -433,37 +486,44 @@ def translate_proxy():
         f"Output ONLY the translated text:\n\n{text}"
     )
     if GROQ_API_KEY:
-        try:
-            headers = {
-                "Content-Type": "application/json",
-                "Authorization": f"Bearer {GROQ_API_KEY}",
-                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-            }
-            resp = http_requests.post(
-                "https://api.groq.com/openai/v1/chat/completions",
-                headers=headers,
-                json={
-                    "model": "llama-3.3-70b-versatile",
+        headers = {
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {GROQ_API_KEY}",
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+        }
+        for model_id in GROQ_TRANSLATE_MODELS:
+            try:
+                payload = {
+                    "model": model_id,
                     "messages": [
                         {"role": "system", "content": f"Translate to {target}. Preserve all markdown. Output only the translation."},
                         {"role": "user", "content": prompt},
                     ],
-                    "max_tokens": 8192, "temperature": 0.3,
-                },
-                timeout=60,
-            )
-            if resp.ok:
-                return jsonify({"translated": resp.json()["choices"][0]["message"]["content"]})
-        except Exception as e:
-            print(f"  Translate Groq failed: {e}")
+                    "max_completion_tokens": 4096,
+                    "temperature": 0.3,
+                    **_groq_reasoning_params(model_id, for_translation=True),
+                }
+                resp = http_requests.post(
+                    "https://api.groq.com/openai/v1/chat/completions",
+                    headers=headers,
+                    json=payload,
+                    timeout=60,
+                )
+                if resp.ok:
+                    translated = (resp.json()["choices"][0]["message"].get("content") or "").strip()
+                    if translated:
+                        return jsonify({"translated": translated})
+            except Exception as e:
+                print(f"  Translate Groq ({model_id}) failed: {e}")
     if gemini_client:
         for model_id in GEMINI_FALLBACKS:
             try:
                 r = gemini_client.models.generate_content(
                     model=model_id, contents=prompt,
-                    config=types.GenerateContentConfig(
+                    config=_gemini_config(
+                        model_id,
                         system_instruction=f"Translate to {target}. Preserve markdown. Output only the translation.",
-                        max_output_tokens=8192, temperature=0.3,
+                        max_output_tokens=8192,
                     ),
                 )
                 return jsonify({"translated": r.text})
@@ -474,7 +534,7 @@ def translate_proxy():
     return jsonify({"error": "No AI service available for translation."}), 500
 
 
-# ── TTS Proxy — Gemini 3.1 Flash TTS → Gemini 2.5 Flash TTS ──────────────────
+# ── TTS Proxy — Gemini 3.8 Flash TTS → Gemini 3.8 Flash-Lite TTS ──────────────
 # Returns base64-encoded WAV audio so the browser can play it directly.
 # Falls back gracefully; frontend falls back to Browser Web Speech API.
 
@@ -492,7 +552,7 @@ def _pcm_to_wav_bytes(pcm_bytes, channels=1, rate=24000, sample_width=2):
         wf.writeframes(pcm_bytes)
     return buf.getvalue()
 
-# Dedicated Gemini TTS client — tight 9s SDK timeout for fast failure.
+# Dedicated Gemini TTS client — v1beta endpoint + tight 15s SDK timeout.
 # Latency scales with text length:  300 chars → 2-4s  |  600 chars → 4-8s
 # We send ONLY the first 300 chars (fast intro), then Layer 3 handles the rest.
 _tts_client = None
@@ -501,7 +561,7 @@ def _get_tts_client():
     if _tts_client is None and GEMINI_API_KEY:
         _tts_client = genai.Client(
             api_key=GEMINI_API_KEY,
-            http_options=types.HttpOptions(timeout=15000), # 15s (Gemini min is 10s)
+            http_options=types.HttpOptions(timeout=15000, api_version="v1beta"), # 15s (Gemini min is 10s)
         )
     return _tts_client
 
@@ -524,12 +584,12 @@ def tts_proxy():
     text = text[:TTS_CHUNK_CHARS]
 
     # ── TTS model priority chain ──────────────────────────────────────────────
-    # Confirmed model IDs from Google AI docs, April 15 2026:
-    # • gemini-3.1-flash-tts-preview  — Layer 1 ("-preview" IS part of the ID)
-    # • gemini-2.5-flash-preview-tts  — Layer 2 (correct v1beta name; -tts alone is Vertex AI only)
+    # Active Gemini TTS model IDs (Dec 2026; gemini-3.1-flash-tts-preview shuts down Jan 30, 2027):
+    # • gemini-3.8-flash-tts       — Layer 1 (studio-quality neural voice)
+    # • gemini-3.8-flash-lite-tts  — Layer 2 (high-throughput, low-latency fallback)
     TTS_MODELS = [
-        "gemini-3.1-flash-tts-preview",  # Layer 1 — Gemini 3.1 Flash TTS
-        "gemini-2.5-flash-preview-tts",  # Layer 2 — Gemini 2.5 Flash TTS (v1beta name)
+        "gemini-3.8-flash-tts",       # Layer 1 — Gemini 3.8 Flash TTS
+        "gemini-3.8-flash-lite-tts",  # Layer 2 — Gemini 3.8 Flash-Lite TTS
     ]
 
     last_err = ""
@@ -565,11 +625,16 @@ def tts_proxy():
                 print(f"  TTS {model_id} no inline_data — trying next model")
                 continue
 
-            pcm_data = part.inline_data.data          # raw PCM bytes, audio/L16, 24kHz mono
-            mime     = part.inline_data.mime_type or "audio/L16"
-            print(f"  TTS {model_id} OK mime={mime} pcm_len={len(pcm_data)}")
+            audio_data = part.inline_data.data
+            mime       = part.inline_data.mime_type or "audio/wav"
+            print(f"  TTS {model_id} OK mime={mime} bytes_len={len(audio_data)}")
 
-            wav_bytes = _pcm_to_wav_bytes(pcm_data)
+            # Gemini 3.8 TTS unary calls return ready-to-play audio/wav (RIFF header).
+            # Wrap raw PCM only if headerless audio/L16 bytes are returned.
+            if audio_data[:4] == b"RIFF" or "wav" in mime.lower():
+                wav_bytes = audio_data
+            else:
+                wav_bytes = _pcm_to_wav_bytes(audio_data)
             audio_b64 = _b64.b64encode(wav_bytes).decode("utf-8")
             return jsonify({
                 "audio_b64":  audio_b64,
