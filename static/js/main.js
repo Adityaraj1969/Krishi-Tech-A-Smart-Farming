@@ -460,26 +460,37 @@ async function callAI(messages, bodyEl) {
   } catch (err) {
     console.error("KrishiTech AI Error:", err);
     const msg = err.message || "";
-    const isQuota    = msg.includes("quota") || msg.includes("429") || msg.includes("quota_exceeded");
-    const isOverload = msg.includes("503") || msg.toLowerCase().includes("overloaded") ||
-                       msg.toLowerCase().includes("high demand") || msg.toLowerCase().includes("unavailable");
-    const isGroqErr  = msg.toLowerCase().includes("groq");
+    const msgLower   = msg.toLowerCase();
+    const isAuthErr  = msg.includes("403") || msg.includes("401") ||
+                       msgLower.includes("permission_denied") || msgLower.includes("access_denied") ||
+                       msgLower.includes("api_key") || msgLower.includes("api key") ||
+                       msgLower.includes("not set") || msgLower.includes("not configured");
+    const isQuota    = msgLower.includes("quota") || msg.includes("429") || msgLower.includes("quota_exceeded");
+    const isOverload = msg.includes("503") || msgLower.includes("overloaded") ||
+                       msgLower.includes("high demand") || msgLower.includes("unavailable");
 
     let badge = "Error";
     let tip   = "";
-    if (isOverload) {
+    let note  = "If this persists, check your server logs or switch models in the dropdown.";
+    if (isAuthErr) {
+      badge = "🔐 API Key / Permission Denied";
+      tip   = "<strong>💡 Fix:</strong> Check that your API key is valid, not restricted/revoked, and that the <b>Generative Language API</b> is enabled for its Google Cloud project (or switch to a <b>Groq model</b> using the dropdown).<br><br>";
+      note  = "This is an account, API key, or permission issue — not a temporary server overload.";
+    } else if (isOverload) {
       badge = "🔴 Gemini Overloaded (503)";
       tip   = "<strong>💡 Fix:</strong> Gemini servers are temporarily overloaded. <b>Switch to a Groq model</b> (GPT-OSS 120B) using the dropdown — fast and free.<br><br>";
+      note  = "Your API keys are fine. This is a temporary server-side issue.";
     } else if (isQuota) {
       badge = "⚠️ Quota Exceeded";
       tip   = "<strong>💡 Fix:</strong> Switch to a <b>Groq model</b> (GPT-OSS 120B) or <b>Gemini 3.5 Flash-Lite</b> using the dropdown.<br><br>";
+      note  = "Your API keys are fine. This is a free-tier rate or quota limit.";
     }
 
     bodyEl.innerHTML = `
       <div style="padding:20px;color:#c53030;background:#fff5f5;border-radius:8px;border-left:4px solid #e53e3e">
         <strong>${badge}:</strong> ${msg}<br><br>
         ${tip}
-        <small>Your API keys are fine. This is a temporary server-side issue.</small>
+        <small>${note}</small>
       </div>`;
   }
 }

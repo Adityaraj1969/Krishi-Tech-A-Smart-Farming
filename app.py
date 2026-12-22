@@ -172,8 +172,6 @@ def index():
         "index.html",
         crop_data=CROP_DATA,
         states_data=STATES_DATA,
-        api_key=GEMINI_API_KEY,
-        groq_api_key=GROQ_API_KEY,
         current_user=_current_user(),
     )
 
